@@ -726,7 +726,7 @@ void nv_rs_rmapi_os_unlock_user_pages(u64 token)
     mutex_lock(&nv_rs_rmapi_alloc_lock);
     alloc = nv_rs_rmapi_alloc_find(token);
     if (alloc)
-        list_del(&alloc->link);
+        alloc->freed = true;
     mutex_unlock(&nv_rs_rmapi_alloc_lock);
     if (!alloc)
         return;
@@ -2013,7 +2013,7 @@ void nv_rs_rmapi_node_exit(void)
     while (!list_empty(&nv_rs_rmapi_allocs)) {
         struct nv_rs_rmapi_alloc *alloc =
             list_first_entry(&nv_rs_rmapi_allocs, struct nv_rs_rmapi_alloc, link);
-        list_del(&alloc->link);
+        list_del_init(&alloc->link);
         alloc->users = 1;
         nv_rs_rmapi_alloc_put(alloc);
     }
