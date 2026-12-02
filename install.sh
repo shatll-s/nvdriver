@@ -1,6 +1,10 @@
 #!/bin/bash
 # Build, sign (when Secure Boot needs it), install and reload nvdriver
-# (nvidia_rs.ko + optional UVM/modeset bridge modules).
+# (nvidia_rs.ko + optional UVM/modeset bridge modules). Set
+# NVDRIVER_STAGE_ONLY=1 to stage modules and firmware without stopping,
+# unloading, or loading GPU modules, or changing host boot configuration. A
+# driver manager can then own the configuration and swap. It must hold
+# nvidia_rs against modalias auto-loading before staging the module.
 #
 # Order matters: build first, so a build failure leaves the running driver
 # untouched; unload only once there is something to install; never report
@@ -23,12 +27,18 @@ BIND_DEV_NODES=${BIND_DEV_NODES:-1}
 CONFIGURE_MODPROBE=${CONFIGURE_MODPROBE:-1}
 CONFIGURE_UDEV=${CONFIGURE_UDEV:-1}
 EXTRACT_FIRMWARE=${EXTRACT_FIRMWARE:-1}
+NVDRIVER_STAGE_ONLY=${NVDRIVER_STAGE_ONLY:-0}
 MODPROBE_ARGS=${MODPROBE_ARGS:-"runtime_engines=1 pci_target=*"}
 INSTALL_VOLTA_FOREVER=${INSTALL_VOLTA_FOREVER:-auto}
 SKIP_VOLTA_FOREVER=${SKIP_VOLTA_FOREVER:-0}
 VOLTA_FOREVER_VERSION=${VOLTA_FOREVER_VERSION:-0.1.6}
 VOLTA_FOREVER_DEFAULT_VERSION=0.1.6
 VOLTA_FOREVER_DEFAULT_INSTALLER_SHA256=c71507aada55892087bce2df05621533ba9edf60cd805ac12bc0e6f55c5b52e1
+
+case "$NVDRIVER_STAGE_ONLY" in
+  0|1) ;;
+  *) echo "ABORT: NVDRIVER_STAGE_ONLY must be 0 or 1." >&2; exit 2 ;;
+esac
 
 sb_enabled() { mokutil --sb-state 2>/dev/null | grep -q 'SecureBoot enabled'; }
 # mokutil exits non-zero when the key IS enrolled; under pipefail a plain pipeline would read as "not enrolled"
@@ -154,6 +164,7 @@ if sb_enabled; then
   done
 fi
 
+if [ "$NVDRIVER_STAGE_ONLY" = "0" ]; then
 echo "== unload =="
 sudo systemctl stop nvidia-persistenced 2>/dev/null || true
 for f in /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-modeset; do
@@ -183,6 +194,7 @@ if grep -q '^nvidia_rs ' <<<"$module_list"; then
   echo "ABORT: nvidia_rs is still loaded (something holds /dev/nvidia*). Stop GPU users and rerun." >&2
   echo "       sudo fuser -v /dev/nvidia*" >&2
   exit 1
+fi
 fi
 
 echo "== install =="
@@ -231,6 +243,11 @@ for ko in "${KO_FILES[@]}"; do
   sudo install -m 0644 "$ko" "$INSTALL_DIR/"
 done
 sudo depmod -a "$KREL"
+
+if [ "$NVDRIVER_STAGE_ONLY" = "1" ]; then
+  echo "nvdriver staged for kernel $KREL; GPU modules and host boot configuration are unchanged."
+  exit 0
+fi
 
 if [ "$CONFIGURE_MODPROBE" = "1" ]; then
   echo "== configure modprobe & autoload =="
