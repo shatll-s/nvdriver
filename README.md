@@ -91,6 +91,22 @@ Use `./install.sh` (supports Secure Boot MOK signing; on Volta `GV100` / Tesla V
 options nvidia_rs pci_target=* runtime_engines=1
 ```
 
+### OS.Dog Kernel Package (Experimental)
+`tools/package_osdog_kernel.py` creates a kernel-specific module bundle for an OS.Dog package service. It refuses a mismatched `vermagic`, records the exact kernel, architecture, source revision, module digest, reference NVIDIA userspace version, and explicitly supplied PCI IDs. The archive contains only `manifest.json` and `nvidia_rs.ko`; NVIDIA firmware and userspace libraries must be installed from the matching official NVIDIA `.run` package and are not redistributed here.
+
+Build the module first, then package it for the exact target kernel. Supply a PCI tuple only after validating that board with this source revision:
+
+```sh
+make modules KERNEL_UNAME=6.8.0-146-generic
+python3 tools/package_osdog_kernel.py \
+  --kernel 6.8.0-146-generic \
+  --pci-id 10de:24a0:10de:0000 \
+  --output nvdriver-6.8.0-146-generic.tar.gz
+python3 -m unittest tools.test_package_osdog_kernel -v
+```
+
+The adjacent `.manifest.json` is a build record and checksum, not a signature. A package service must publish the artifact hash over an authenticated channel and verify it before staging. This bundle alone is **not** an OS.Dog installer: it does not install modules, alter boot configuration, or switch a running rig. The OS.Dog integration must provide transaction, rollback, Secure Boot signing, device-node compatibility, and a successful GPU/CUDA health check before making it selectable.
+
 Key tunable parameters:
 - `v100_hbm_ndiv=82` *(default, runtime-writable `0644`)* — GV100 / CMP 100-210 HBM2 clock divider (`82` = `1107 MHz` V100S spec / +26.2%, `80` = `1080 MHz` / +23%, `78` = `1053 MHz` / +20%, `0` = stock `877.5 MHz`).
 - `v100_p0_gpc_ndiv=190` *(default, runtime-writable `0644`, auto-capped to `172` / `1290 MHz` unless Level-3 HS voltage scaling succeeds)* — GV100 dynamic P0 boost GPC NAFLL divider; can be updated live via `/sys/module/nvidia_rs/parameters/v100_p0_gpc_ndiv` without reloading the module.
