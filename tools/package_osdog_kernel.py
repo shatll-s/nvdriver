@@ -108,6 +108,8 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
         "gpu": "",
         "architecture": args.arch,
         "module_sha256": module_hash,
+        "transactional_switch": False,
+        "rollback": False,
         "cuda": False,
         "miner": False,
     }
@@ -118,8 +120,8 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
             raise ValueError(f"cannot read live validation report: {error}") from error
         if not isinstance(report, dict):
             raise ValueError("live validation report must be a JSON object")
-        if report.get("status") != "passed" or report.get("cuda") is not True or report.get("miner") is not True:
-            raise ValueError("live validation must have status=passed and successful CUDA and miner checks")
+        if report.get("status") != "passed" or report.get("transactional_switch") is not True or report.get("rollback") is not True or report.get("cuda") is not True or report.get("miner") is not True:
+            raise ValueError("live validation must include a passed OS.Dog transaction and rollback, plus CUDA and miner checks")
         reported_module_hash = report.get("module_sha256")
         if not isinstance(reported_module_hash, str) or reported_module_hash.lower() != module_hash:
             raise ValueError("live validation module checksum does not match this package")
@@ -140,6 +142,8 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
             "gpu": report["gpu"].strip(),
             "architecture": args.arch,
             "module_sha256": module_hash,
+            "transactional_switch": True,
+            "rollback": True,
             "tested_pci_ids": cards,
             "cuda": True,
             "miner": True,

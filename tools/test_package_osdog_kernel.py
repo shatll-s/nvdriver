@@ -95,7 +95,7 @@ class PackageBuilderTest(unittest.TestCase):
                 "upstream_revision": "373e801f8cdcb028c8361276e8ab86c85bdc1c7c",
                 "osdog_patch_sha256": "a" * 64,
                 "tested_pci_ids": [{"vendor": "10de", "device": "24a0", "subvendor": "10de", "subdevice": "0000"}],
-                "cuda": True, "miner": True,
+                "transactional_switch": True, "rollback": True, "cuda": True, "miner": True,
             }
             args = argparse.Namespace(module=module, kernel="6.8.0-146-generic", arch="x86_64",
                                       upstream_revision="373e801f8cdcb028c8361276e8ab86c85bdc1c7c",
@@ -117,6 +117,8 @@ class PackageBuilderTest(unittest.TestCase):
                 lambda value: value.update(upstream_revision="0" * 40),
                 lambda value: value.update(osdog_patch_sha256="0" * 64),
                 lambda value: value.update(tested_pci_ids=[]),
+                lambda value: value.update(transactional_switch=False),
+                lambda value: value.update(rollback=False),
                 lambda value: value.update(cuda=False),
             ):
                 report_value = dict(common)
