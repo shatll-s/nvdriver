@@ -5,6 +5,8 @@
 # unloading, or loading GPU modules, or changing host boot configuration. A
 # driver manager can then own the configuration and swap. It must hold
 # nvidia_rs against modalias auto-loading before staging the module.
+# NVDRIVER_PREBUILT_DIR may point at modules built for the running kernel;
+# vermagic is checked before any host changes, and signing works on private copies.
 #
 # Order matters: build first, so a build failure leaves the running driver
 # untouched; unload only once there is something to install; never report
@@ -28,6 +30,7 @@ CONFIGURE_MODPROBE=${CONFIGURE_MODPROBE:-1}
 CONFIGURE_UDEV=${CONFIGURE_UDEV:-1}
 EXTRACT_FIRMWARE=${EXTRACT_FIRMWARE:-1}
 NVDRIVER_STAGE_ONLY=${NVDRIVER_STAGE_ONLY:-0}
+NVDRIVER_PREBUILT_DIR=${NVDRIVER_PREBUILT_DIR:-}
 MODPROBE_ARGS=${MODPROBE_ARGS:-"runtime_engines=1 pci_target=*"}
 INSTALL_VOLTA_FOREVER=${INSTALL_VOLTA_FOREVER:-auto}
 SKIP_VOLTA_FOREVER=${SKIP_VOLTA_FOREVER:-0}
@@ -131,18 +134,56 @@ install_volta_forever() {
 }
 
 echo "== build =="
-make modules
-KO_FILES=(kernel-open/nvidia_rs.ko)
-for opt_ko in kernel-open/nvidia_rs_modeset.ko kernel-open/nvidia_rs_drm.ko kernel-open/nvidia_rs_peermem.ko; do
-  [ -f "$opt_ko" ] && KO_FILES+=("$opt_ko")
-done
-if [ "$BUILD_BRIDGES" = "1" ]; then
-  make uvm-bridge
-  make modeset-bridge
-  KO_FILES+=(
-    kernel-open/uvm_bridge/nvidia_rs_uvm_bridge.ko
-    kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko
-  )
+MODULE_STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/nvdriver-modules.XXXXXX")
+trap 'rm -rf "$MODULE_STAGE_DIR"' EXIT
+KO_FILES=()
+if [ -n "$NVDRIVER_PREBUILT_DIR" ]; then
+  prebuilt_main="$NVDRIVER_PREBUILT_DIR/nvidia_rs.ko"
+  if [ ! -r "$prebuilt_main" ]; then
+    echo "ABORT: prebuilt module directory has no readable nvidia_rs.ko: $NVDRIVER_PREBUILT_DIR" >&2
+    exit 2
+  fi
+  prebuilt_vermagic=$(modinfo -F vermagic "$prebuilt_main" | awk '{print $1}')
+  if [ "$prebuilt_vermagic" != "$KREL" ]; then
+    echo "ABORT: prebuilt nvidia_rs.ko targets kernel $prebuilt_vermagic, expected $KREL." >&2
+    exit 2
+  fi
+  prebuilt_modules=(nvidia_rs.ko nvidia_rs_modeset.ko nvidia_rs_drm.ko nvidia_rs_peermem.ko)
+  if [ "$BUILD_BRIDGES" = "1" ]; then
+    prebuilt_modules+=(nvidia_rs_uvm_bridge.ko nvidia_rs_modeset_bridge.ko)
+  fi
+  for module in "${prebuilt_modules[@]}"; do
+    if [ -r "$NVDRIVER_PREBUILT_DIR/$module" ]; then
+      staged="$MODULE_STAGE_DIR/$module"
+      cp -- "$NVDRIVER_PREBUILT_DIR/$module" "$staged"
+      module_vermagic=$(modinfo -F vermagic "$staged" | awk '{print $1}')
+      if [ "$module_vermagic" != "$KREL" ]; then
+        echo "ABORT: prebuilt $module targets kernel $module_vermagic, expected $KREL." >&2
+        exit 2
+      fi
+      KO_FILES+=("$staged")
+    fi
+  done
+else
+  make modules
+  cp -- kernel-open/nvidia_rs.ko "$MODULE_STAGE_DIR/nvidia_rs.ko"
+  KO_FILES+=("$MODULE_STAGE_DIR/nvidia_rs.ko")
+  for opt_ko in kernel-open/nvidia_rs_modeset.ko kernel-open/nvidia_rs_drm.ko kernel-open/nvidia_rs_peermem.ko; do
+    if [ -f "$opt_ko" ]; then
+      staged="$MODULE_STAGE_DIR/$(basename "$opt_ko")"
+      cp -- "$opt_ko" "$staged"
+      KO_FILES+=("$staged")
+    fi
+  done
+  if [ "$BUILD_BRIDGES" = "1" ]; then
+    make uvm-bridge
+    make modeset-bridge
+    for opt_ko in kernel-open/uvm_bridge/nvidia_rs_uvm_bridge.ko kernel-open/modeset_bridge/nvidia_rs_modeset_bridge.ko; do
+      staged="$MODULE_STAGE_DIR/$(basename "$opt_ko")"
+      cp -- "$opt_ko" "$staged"
+      KO_FILES+=("$staged")
+    done
+  fi
 fi
 
 if sb_enabled; then
@@ -364,7 +405,7 @@ fi
 
 echo "== verify =="
 loaded=$(modinfo -n nvidia_rs)
-built_src=$(modinfo -F srcversion kernel-open/nvidia_rs.ko)
+built_src=$(modinfo -F srcversion "$MODULE_STAGE_DIR/nvidia_rs.ko")
 loaded_src=$(cat /sys/module/nvidia_rs/srcversion 2>/dev/null || true)
 echo "module file: $loaded"
 echo "built srcversion: $built_src, loaded: $loaded_src"

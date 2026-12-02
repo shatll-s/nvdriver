@@ -88,6 +88,15 @@ make modeset-bridge && python3 tools/check_modeset_symbol_conformance.py
 ### Install & Useful Module Options
 Use `./install.sh` (zero-friction defaults: `runtime_engines=1`, `pci_target=*`, `BIND_DEV_NODES=1`, auto-extracts pre-GSP firmware packs + copies GSP blobs, writes `/etc/modprobe.d/nvdriver.conf` and udev rules, supports Secure Boot MOK signing, and on Volta `GV100` / Tesla V100 installs pinned [`volta-forever`](https://github.com/nbald/volta-forever) for CUDA 13 compatibility — pass `SKIP_VOLTA_FOREVER=1` to opt out). Or override defaults in `/etc/modprobe.d/nvdriver.conf`:
 
+For a driver manager, `NVDRIVER_STAGE_ONLY=1` installs module files and firmware
+and runs `depmod` without unloading/loading GPU modules or changing boot
+configuration. The manager must prevent modalias loading before staging. Set
+`NVDRIVER_PREBUILT_DIR=/path/to/modules` to install a bundle built for the
+currently running kernel instead of compiling locally. The directory must
+contain `nvidia_rs.ko`; optional module files are included by name, and every
+included module's `vermagic` must match `uname -r`. Secure Boot signing is done
+on temporary copies, leaving the bundle unchanged.
+
 ```text
 options nvidia_rs pci_target=* runtime_engines=1
 ```
