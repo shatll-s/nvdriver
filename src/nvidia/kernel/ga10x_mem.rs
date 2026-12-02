@@ -288,7 +288,8 @@ impl Ga10xMem {
         let len = self
             .bar1_size
             .min(fw::align_up(self.info.fb_length, 512 << 20));
-        let n_pd0 = (len >> 29) as usize; // one PD0 (256 x 2 MiB) per 512 MiB
+        // A partial BAR1 aperture still needs a PD0 for its first 512 MiB.
+        let n_pd0 = len.div_ceil(512 << 20) as usize;
         if n_pd0 == 0 || len > (512 << 30) {
             return Err(EINVAL);
         }
