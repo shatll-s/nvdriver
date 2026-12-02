@@ -23,6 +23,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PCI_RE = re.compile(r"^([0-9a-fA-F]{4}):([0-9a-fA-F]{4}):([0-9a-fA-F]{4}):([0-9a-fA-F]{4})$")
 KERNEL_RE = re.compile(r"^[A-Za-z0-9._+~-]{1,128}$")
+REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
+DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def run(*args: str) -> str:
@@ -83,7 +85,11 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
         actual = vermagic[0] if vermagic else "unknown"
         raise ValueError(f"module vermagic is {actual!r}, expected exact kernel {args.kernel!r}")
 
-    repo_revision = run("git", "rev-parse", "HEAD")
+    if not REVISION_RE.fullmatch(args.upstream_revision):
+        raise ValueError("--upstream-revision must be the exact 40-character upstream commit used to build the module")
+    if not DIGEST_RE.fullmatch(args.osdog_patch_sha256):
+        raise ValueError("--osdog-patch-sha256 must identify the exact OS.Dog source patch set")
+    repo_revision = args.upstream_revision
     module_version = run("modinfo", "-F", "version", str(module))
     ref_driver = ""
     for line in (ROOT / "version.mk").read_text().splitlines():
@@ -94,6 +100,51 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
         raise ValueError("version.mk has no REFERENCE_DRIVER_VERSION")
 
     output.parent.mkdir(parents=True, exist_ok=True)
+    module_hash = module_sha256(module)
+    live_validation = {
+        "status": "pending",
+        "rig": "",
+        "kernel": args.kernel,
+        "gpu": "",
+        "architecture": args.arch,
+        "module_sha256": module_hash,
+        "cuda": False,
+        "miner": False,
+    }
+    if args.validation_report:
+        try:
+            report = json.loads(args.validation_report.read_text())
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"cannot read live validation report: {error}") from error
+        if not isinstance(report, dict):
+            raise ValueError("live validation report must be a JSON object")
+        if report.get("status") != "passed" or report.get("cuda") is not True or report.get("miner") is not True:
+            raise ValueError("live validation must have status=passed and successful CUDA and miner checks")
+        reported_module_hash = report.get("module_sha256")
+        if not isinstance(reported_module_hash, str) or reported_module_hash.lower() != module_hash:
+            raise ValueError("live validation module checksum does not match this package")
+        if report.get("kernel") != args.kernel or report.get("architecture") != args.arch:
+            raise ValueError("live validation kernel or architecture does not match this package")
+        if report.get("upstream_revision") != repo_revision:
+            raise ValueError("live validation upstream revision does not match this package")
+        if report.get("osdog_patch_sha256") != args.osdog_patch_sha256:
+            raise ValueError("live validation OS.Dog patch-set digest does not match this package")
+        if report.get("tested_pci_ids") != cards:
+            raise ValueError("live validation PCI IDs must exactly match the package IDs")
+        if not isinstance(report.get("rig"), str) or not report["rig"].strip() or not isinstance(report.get("gpu"), str) or not report["gpu"].strip():
+            raise ValueError("live validation must identify its test rig and GPU")
+        live_validation = {
+            "status": "passed",
+            "rig": report["rig"].strip(),
+            "kernel": args.kernel,
+            "gpu": report["gpu"].strip(),
+            "architecture": args.arch,
+            "module_sha256": module_hash,
+            "tested_pci_ids": cards,
+            "cuda": True,
+            "miner": True,
+        }
+
     manifest = {
         "schema": "osdog.nvdriver.kernel-package.v1",
         "driver": "nvdriver",
@@ -104,18 +155,20 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
         "kernel_release": args.kernel,
         "architecture": args.arch,
         "upstream_revision": repo_revision,
+        "osdog_patch_sha256": args.osdog_patch_sha256,
         "tested_pci_ids": cards,
         "module": {
             "name": "nvidia_rs.ko",
             "vermagic": vermagic[0],
             "size": module.stat().st_size,
-            "sha256": module_sha256(module),
+            "sha256": module_hash,
         },
         "userland_and_firmware": {
             "source": "official NVIDIA Linux .run installer",
             "required_version": ref_driver,
             "included_in_bundle": False,
         },
+        "live_validation": live_validation,
     }
 
     with tempfile.NamedTemporaryFile(dir=output.parent, prefix=output.name + ".", delete=False) as tmp:
@@ -159,7 +212,13 @@ def main() -> int:
     parser.add_argument("--module", type=pathlib.Path, default=ROOT / "kernel-open/nvidia_rs.ko")
     parser.add_argument("--kernel", required=True, help="exact target kernel release")
     parser.add_argument("--arch", default="x86_64")
+    parser.add_argument("--upstream-revision", required=True,
+                        help="exact upstream commit the kernel module was built from")
+    parser.add_argument("--osdog-patch-sha256", required=True,
+                        help="SHA-256 of the exact OS.Dog patch diff applied to that upstream commit")
     parser.add_argument("--pci-id", action="append", default=[], help="tested vendor:device:subvendor:subdevice (repeatable)")
+    parser.add_argument("--validation-report", type=pathlib.Path,
+                        help="record of successful hardware, CUDA and miner validation for this exact module")
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
     try:

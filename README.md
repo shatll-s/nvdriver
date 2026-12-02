@@ -92,20 +92,23 @@ options nvidia_rs pci_target=* runtime_engines=1
 ```
 
 ### OS.Dog Kernel Package (Experimental)
-`tools/package_osdog_kernel.py` creates a kernel-specific module bundle for an OS.Dog package service. It refuses a mismatched `vermagic`, records the exact kernel, architecture, source revision, module digest, reference NVIDIA userspace version, and explicitly supplied PCI IDs. The archive contains only `manifest.json` and `nvidia_rs.ko`; NVIDIA firmware and userspace libraries must be installed from the matching official NVIDIA `.run` package and are not redistributed here.
+`tools/package_osdog_kernel.py` creates a kernel-specific module bundle for OS.Dog. It refuses a mismatched `vermagic`, records the exact kernel, architecture, upstream revision, OS.Dog patch-set digest, module digest, reference NVIDIA userspace version, and explicitly supplied PCI IDs. The archive contains only `manifest.json` and `nvidia_rs.ko`; NVIDIA firmware and userspace libraries must be installed from the matching official NVIDIA `.run` package and are not redistributed here.
 
 Build the module first, then package it for the exact target kernel. Supply a PCI tuple only after validating that board with this source revision:
 
 ```sh
 make modules KERNEL_UNAME=6.8.0-146-generic
 python3 tools/package_osdog_kernel.py \
+  --module kernel-open/nvidia_rs.ko \
   --kernel 6.8.0-146-generic \
+  --upstream-revision <40-character-commit> \
+  --osdog-patch-sha256 <sha256-of-exact-patch-set> \
   --pci-id 10de:24a0:10de:0000 \
   --output nvdriver-6.8.0-146-generic.tar.gz
 python3 -m unittest tools.test_package_osdog_kernel -v
 ```
 
-The adjacent `.manifest.json` is a build record and checksum, not a signature. A package service must publish the artifact hash over an authenticated channel and verify it before staging. This bundle alone is **not** an OS.Dog installer: it does not install modules, alter boot configuration, or switch a running rig. The OS.Dog integration must provide transaction, rollback, Secure Boot signing, device-node compatibility, and a successful GPU/CUDA health check before making it selectable.
+Without `--validation-report`, the embedded live-validation status is `pending` and OS.Dog must not offer that package. To mark it selectable, provide a JSON report for the exact module digest, exact kernel, upstream commit, architecture, and every PCI ID, including successful full CUDA and miner checks. The builder rejects mismatched evidence. The adjacent `.manifest.json` is a build record, not a signature; the package service must authenticate the artifact digest and the agent verifies it before staging. The OS.Dog transaction separately installs matching NVIDIA userspace, stages the module, binds only validated PCI targets, verifies the driver and restores the previous driver on failure. Secure Boot signing and device-node compatibility are handled by that agent transaction.
 
 Key tunable parameters:
 - `v100_hbm_ndiv=82` *(default, runtime-writable `0644`)* — GV100 / CMP 100-210 HBM2 clock divider (`82` = `1107 MHz` V100S spec / +26.2%, `80` = `1080 MHz` / +23%, `78` = `1053 MHz` / +20%, `0` = stock `877.5 MHz`).
