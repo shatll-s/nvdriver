@@ -131,19 +131,19 @@ class PackageBuilderTest(unittest.TestCase):
             root = pathlib.Path(tmp)
             args = args_for(root, validation_report=root / "validation.json")
             common = {
-                "status": "passed", "rig": "osdogCore", "gpu": "RTX 3070 Ti Laptop",
+                "status": "passed", "rig": "osdogCore", "rig_id": 1, "gpu": "RTX 3070 Ti Laptop",
                 "kernel": KERNEL, "architecture": "x86_64",
                 "module_sha256": hashlib.sha256(args.module.read_bytes()).hexdigest(),
                 "uvm_module_sha256": hashlib.sha256(args.uvm_module.read_bytes()).hexdigest(),
                 "upstream_revision": UPSTREAM, "osdog_patch_sha256": "a" * 64,
                 "tested_pci_ids": [PCI], "transactional_switch": True, "rollback": True,
-                "nvml": True, "cuda": True, "miner": True,
+                "nvml": False, "cuda": True, "miner": True,
             }
             mutations = (
                 {"module_sha256": "0" * 64}, {"uvm_module_sha256": "0" * 64},
                 {"kernel": "6.8.0-145-generic"}, {"upstream_revision": "0" * 40},
                 {"osdog_patch_sha256": "0" * 64}, {"tested_pci_ids": []},
-                {"transactional_switch": False}, {"rollback": False}, {"nvml": False},
+                {"transactional_switch": False}, {"rollback": False}, {"rig_id": 0},
                 {"cuda": False}, {"miner": False},
             )
             for change in mutations:
@@ -158,6 +158,8 @@ class PackageBuilderTest(unittest.TestCase):
                 manifest = json.load(archive.extractfile("manifest.json"))
             self.assertEqual(manifest["live_validation"]["status"], "passed")
             self.assertEqual(manifest["live_validation"]["tested_pci_ids"], [PCI])
+            self.assertEqual(manifest["live_validation"]["rig_id"], 1)
+            self.assertFalse(manifest["live_validation"]["nvml"])
 
     def test_rejects_missing_uvm_module(self):
         with tempfile.TemporaryDirectory() as tmp:

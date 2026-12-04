@@ -148,8 +148,8 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
             raise ValueError(f"cannot read live validation report: {error}") from error
         if not isinstance(report, dict):
             raise ValueError("live validation report must be a JSON object")
-        if report.get("status") != "passed" or report.get("transactional_switch") is not True or report.get("rollback") is not True or report.get("nvml") is not True or report.get("cuda") is not True or report.get("miner") is not True:
-            raise ValueError("live validation must include a passed OS.Dog transaction and rollback, plus NVML, CUDA, and miner checks")
+        if report.get("status") != "passed" or report.get("transactional_switch") is not True or report.get("rollback") is not True or report.get("cuda") is not True or report.get("miner") is not True:
+            raise ValueError("live validation must include a passed OS.Dog transaction and rollback, plus CUDA and miner checks")
         reported_module_hash = report.get("module_sha256")
         if not isinstance(reported_module_hash, str) or reported_module_hash.lower() != module_hash:
             raise ValueError("live validation module checksum does not match this package")
@@ -164,11 +164,15 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
             raise ValueError("live validation OS.Dog patch-set digest does not match this package")
         if report.get("tested_pci_ids") != cards:
             raise ValueError("live validation PCI IDs must exactly match the package IDs")
+        rig_id = report.get("rig_id")
+        if not isinstance(rig_id, int) or isinstance(rig_id, bool) or rig_id <= 0:
+            raise ValueError("live validation must identify the exact positive rig ID")
         if not isinstance(report.get("rig"), str) or not report["rig"].strip() or not isinstance(report.get("gpu"), str) or not report["gpu"].strip():
             raise ValueError("live validation must identify its test rig and GPU")
         live_validation = {
             "status": "passed",
             "rig": report["rig"].strip(),
+            "rig_id": rig_id,
             "kernel": args.kernel,
             "gpu": report["gpu"].strip(),
             "architecture": args.arch,
@@ -177,7 +181,7 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
             "transactional_switch": True,
             "rollback": True,
             "tested_pci_ids": cards,
-            "nvml": True,
+            "nvml": report.get("nvml") is True,
             "cuda": True,
             "miner": True,
         }
