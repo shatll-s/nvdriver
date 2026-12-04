@@ -62,28 +62,48 @@ def write_tar_member(tar: tarfile.TarFile, name: str, source: pathlib.Path, mode
 
 def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
     module = args.module.resolve()
-    if not module.is_file():
-        raise ValueError(f"module does not exist: {module}")
+    uvm_module = args.uvm_module.resolve()
+    if not module.is_file() or not uvm_module.is_file():
+        raise ValueError("both nvidia.ko and nvidia_uvm.ko must exist")
     if not KERNEL_RE.fullmatch(args.kernel):
         raise ValueError(f"invalid kernel release: {args.kernel!r}")
     if args.arch != "x86_64":
         raise ValueError("this package builder currently accepts only x86_64 modules")
-    cards = [parse_pci_id(value) for value in args.pci_id]
-    if not cards:
-        raise ValueError("at least one tested --pci-id is required")
-    card_keys = [tuple(card.values()) for card in cards]
+    candidate_only = bool(getattr(args, "candidate_only", False))
+    candidate_values = getattr(args, "candidate_pci_id", []) or []
+    if candidate_only:
+        if args.pci_id or args.validation_report:
+            raise ValueError("candidate-only packages cannot include tested PCI IDs or a live-validation report")
+        if len(candidate_values) != 1:
+            raise ValueError("candidate-only packages require exactly one --candidate-pci-id")
+        candidate_cards = [parse_pci_id(value) for value in candidate_values]
+        cards = []
+    else:
+        if candidate_values:
+            raise ValueError("--candidate-pci-id requires --candidate-only")
+        cards = [parse_pci_id(value) for value in args.pci_id]
+        if not cards:
+            raise ValueError("at least one tested --pci-id is required")
+        candidate_cards = []
+    card_keys = [tuple(card.values()) for card in cards + candidate_cards]
     if len(set(card_keys)) != len(card_keys):
         raise ValueError("duplicate --pci-id entry")
     output = args.output.resolve()
-    if output == module:
-        raise ValueError("output path must not overwrite the kernel module")
+    if output in (module, uvm_module):
+        raise ValueError("output path must not overwrite a kernel module")
 
-    if run("modinfo", "-F", "name", str(module)) != "nvidia_rs":
-        raise ValueError("module name must be nvidia_rs")
+    if run("modinfo", "-F", "name", str(module)) != "nvidia":
+        raise ValueError("OS.Dog packages require the NVIDIA-compatible module name nvidia")
     vermagic = run("modinfo", "-F", "vermagic", str(module)).split()
     if not vermagic or vermagic[0] != args.kernel:
         actual = vermagic[0] if vermagic else "unknown"
         raise ValueError(f"module vermagic is {actual!r}, expected exact kernel {args.kernel!r}")
+    if run("modinfo", "-F", "name", str(uvm_module)) != "nvidia_uvm":
+        raise ValueError("OS.Dog packages require a real UVM module named nvidia_uvm")
+    uvm_vermagic = run("modinfo", "-F", "vermagic", str(uvm_module)).split()
+    if not uvm_vermagic or uvm_vermagic[0] != args.kernel:
+        actual = uvm_vermagic[0] if uvm_vermagic else "unknown"
+        raise ValueError(f"UVM module vermagic is {actual!r}, expected exact kernel {args.kernel!r}")
 
     if not REVISION_RE.fullmatch(args.upstream_revision):
         raise ValueError("--upstream-revision must be the exact 40-character upstream commit used to build the module")
@@ -101,6 +121,7 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
 
     output.parent.mkdir(parents=True, exist_ok=True)
     module_hash = module_sha256(module)
+    uvm_module_hash = module_sha256(uvm_module)
     live_validation = {
         "status": "pending",
         "rig": "",
@@ -108,23 +129,33 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
         "gpu": "",
         "architecture": args.arch,
         "module_sha256": module_hash,
+        "uvm_module_sha256": uvm_module_hash,
         "transactional_switch": False,
         "rollback": False,
         "cuda": False,
         "miner": False,
     }
-    if args.validation_report:
+    if candidate_only:
+        # Candidate IDs define only the one explicitly authorized trial
+        # target; they must never be confused with live-tested compatibility.
+        live_validation = {
+            "status": "candidate",
+        }
+    elif args.validation_report:
         try:
             report = json.loads(args.validation_report.read_text())
         except (OSError, json.JSONDecodeError) as error:
             raise ValueError(f"cannot read live validation report: {error}") from error
         if not isinstance(report, dict):
             raise ValueError("live validation report must be a JSON object")
-        if report.get("status") != "passed" or report.get("transactional_switch") is not True or report.get("rollback") is not True or report.get("cuda") is not True or report.get("miner") is not True:
-            raise ValueError("live validation must include a passed OS.Dog transaction and rollback, plus CUDA and miner checks")
+        if report.get("status") != "passed" or report.get("transactional_switch") is not True or report.get("rollback") is not True or report.get("nvml") is not True or report.get("cuda") is not True or report.get("miner") is not True:
+            raise ValueError("live validation must include a passed OS.Dog transaction and rollback, plus NVML, CUDA, and miner checks")
         reported_module_hash = report.get("module_sha256")
         if not isinstance(reported_module_hash, str) or reported_module_hash.lower() != module_hash:
             raise ValueError("live validation module checksum does not match this package")
+        reported_uvm_hash = report.get("uvm_module_sha256")
+        if not isinstance(reported_uvm_hash, str) or reported_uvm_hash.lower() != uvm_module_hash:
+            raise ValueError("live validation UVM module checksum does not match this package")
         if report.get("kernel") != args.kernel or report.get("architecture") != args.arch:
             raise ValueError("live validation kernel or architecture does not match this package")
         if report.get("upstream_revision") != repo_revision:
@@ -142,15 +173,17 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
             "gpu": report["gpu"].strip(),
             "architecture": args.arch,
             "module_sha256": module_hash,
+            "uvm_module_sha256": uvm_module_hash,
             "transactional_switch": True,
             "rollback": True,
             "tested_pci_ids": cards,
+            "nvml": True,
             "cuda": True,
             "miner": True,
         }
 
     manifest = {
-        "schema": "osdog.nvdriver.kernel-package.v1",
+        "schema": "osdog.nvdriver.kernel-package.v2",
         "driver": "nvdriver",
         "driver_version": ref_driver,
         # `modinfo -F version` is the module's internal version (currently
@@ -161,11 +194,18 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
         "upstream_revision": repo_revision,
         "osdog_patch_sha256": args.osdog_patch_sha256,
         "tested_pci_ids": cards,
+        "candidate_pci_ids": candidate_cards,
         "module": {
-            "name": "nvidia_rs.ko",
+            "name": "nvidia.ko",
             "vermagic": vermagic[0],
             "size": module.stat().st_size,
             "sha256": module_hash,
+        },
+        "uvm_module": {
+            "name": "nvidia_uvm.ko",
+            "vermagic": uvm_vermagic[0],
+            "size": uvm_module.stat().st_size,
+            "sha256": uvm_module_hash,
         },
         "userland_and_firmware": {
             "source": "official NVIDIA Linux .run installer",
@@ -189,7 +229,8 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
                 import io
 
                 archive.addfile(item, io.BytesIO(manifest_bytes))
-                write_tar_member(archive, "nvidia_rs.ko", module, 0o644)
+                write_tar_member(archive, "nvidia.ko", module, 0o644)
+                write_tar_member(archive, "nvidia_uvm.ko", uvm_module, 0o644)
         tmp.flush()
         os.fsync(tmp.fileno())
     os.replace(temp_path, output)
@@ -213,7 +254,8 @@ def build(args: argparse.Namespace) -> tuple[pathlib.Path, pathlib.Path]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--module", type=pathlib.Path, default=ROOT / "kernel-open/nvidia_rs.ko")
+    parser.add_argument("--module", type=pathlib.Path, default=ROOT / "kernel-open/nvidia.ko")
+    parser.add_argument("--uvm-module", type=pathlib.Path, default=ROOT / "kernel-open/nvidia_uvm.ko")
     parser.add_argument("--kernel", required=True, help="exact target kernel release")
     parser.add_argument("--arch", default="x86_64")
     parser.add_argument("--upstream-revision", required=True,
@@ -221,6 +263,10 @@ def main() -> int:
     parser.add_argument("--osdog-patch-sha256", required=True,
                         help="SHA-256 of the exact OS.Dog patch diff applied to that upstream commit")
     parser.add_argument("--pci-id", action="append", default=[], help="tested vendor:device:subvendor:subdevice (repeatable)")
+    parser.add_argument("--candidate-only", action="store_true",
+                        help="build a non-validated package for the separately gated OS.Dog trial path")
+    parser.add_argument("--candidate-pci-id", action="append", default=[],
+                        help="one trial-target vendor:device:subvendor:subdevice; requires --candidate-only")
     parser.add_argument("--validation-report", type=pathlib.Path,
                         help="record of successful hardware, CUDA and miner validation for this exact module")
     parser.add_argument("--output", type=pathlib.Path, required=True)

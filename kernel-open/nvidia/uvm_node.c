@@ -52,7 +52,7 @@ void nv_rs_rmapi_node_unlock(void);
 static atomic_t nv_rs_uvm_fault_poll_active = ATOMIC_INIT(0);
 static void nv_rs_uvm_fault_work_fn(struct work_struct *work);
 static DECLARE_DELAYED_WORK(nv_rs_uvm_fault_work, nv_rs_uvm_fault_work_fn);
-static const struct file_operations nv_rs_uvm_fops;
+static struct file_operations nv_rs_uvm_fops;
 
 /* Coherent zeroed 4 KiB sysmem page helpers for the 5-level GV100 GPU page-table tree
  * and UVM semaphore pools, plus 16 KiB contiguous ring for GV100 replayable faults. */
@@ -578,8 +578,10 @@ static int nv_rs_uvm_mmap(struct file *file, struct vm_area_struct *vma)
     return rc;
 }
 
-static const struct file_operations nv_rs_uvm_fops = {
+static struct file_operations nv_rs_uvm_fops = {
+#ifndef NV_RS_SEPARATE_UVM_MODULE
     .owner = THIS_MODULE,
+#endif
     .open = nv_rs_uvm_open,
     .release = nv_rs_uvm_release,
     .mmap = nv_rs_uvm_mmap,
@@ -592,13 +594,24 @@ static const struct file_operations nv_rs_uvm_fops = {
 
 static struct miscdevice nv_rs_uvm_device = {
     .minor = MISC_DYNAMIC_MINOR,
+#ifdef NV_RS_SEPARATE_UVM_MODULE
+    .name = "nvidia-uvm",
+#else
     .name = "nvidia-rs-uvm",
+#endif
     .fops = &nv_rs_uvm_fops,
     .mode = 0666,
 };
 
-int nv_rs_uvm_node_init(void)
+int nv_rs_uvm_node_init(struct module *owner)
 {
+#ifdef NV_RS_SEPARATE_UVM_MODULE
+    if (!owner)
+        return -EINVAL;
+    nv_rs_uvm_fops.owner = owner;
+#else
+    (void)owner;
+#endif
     return misc_register(&nv_rs_uvm_device);
 }
 

@@ -92,14 +92,15 @@ options nvidia_rs pci_target=* runtime_engines=1
 ```
 
 ### OS.Dog Kernel Package (Experimental)
-`tools/package_osdog_kernel.py` creates a kernel-specific module bundle for OS.Dog. It refuses a mismatched `vermagic`, records the exact kernel, architecture, upstream revision, OS.Dog patch-set digest, module digest, reference NVIDIA userspace version, and explicitly supplied PCI IDs. The archive contains only `manifest.json` and `nvidia_rs.ko`; NVIDIA firmware and userspace libraries must be installed from the matching official NVIDIA `.run` package and are not redistributed here.
+`tools/package_osdog_kernel.py` creates a kernel-specific module bundle for OS.Dog. The userspace-compatible build has two modules: `nvidia.ko` contains the RM/GPU implementation and UVM fops, while `nvidia_uvm.ko` activates the UVM device through a checked lifecycle call. Open UVM device files pin `nvidia_uvm`, and that module pins `nvidia`; unloading either out of order is prevented by normal kernel module references. The builder refuses a mismatched `vermagic` for either module and records both digests, the exact kernel, architecture, upstream revision, OS.Dog patch-set digest, reference NVIDIA userspace version, and explicitly supplied PCI IDs. NVIDIA firmware and userspace libraries must be installed from the matching official NVIDIA `.run` package and are not redistributed here.
 
 Build the module first, then package it for the exact target kernel. Supply a PCI tuple only after validating that board with this source revision:
 
 ```sh
-make modules KERNEL_UNAME=6.8.0-146-generic
+make NV_KERNEL_MODULES=nvidia KERNEL_UNAME=6.8.0-146-generic modules
 python3 tools/package_osdog_kernel.py \
-  --module kernel-open/nvidia_rs.ko \
+  --module kernel-open/nvidia.ko \
+  --uvm-module kernel-open/nvidia_uvm.ko \
   --kernel 6.8.0-146-generic \
   --upstream-revision <40-character-commit> \
   --osdog-patch-sha256 <sha256-of-exact-patch-set> \
@@ -109,6 +110,22 @@ python3 -m unittest tools.test_package_osdog_kernel -v
 ```
 
 Without `--validation-report`, the embedded live-validation status is `pending` and OS.Dog must not offer that package. To mark it selectable, provide a JSON report for the exact module digest, exact kernel, upstream commit, architecture, and every PCI ID, including successful CUDA and miner checks **through the OS.Dog driver-switch transaction**. The report must also set `transactional_switch: true` and `rollback: true`; these attest that the production transaction completed and that a failed switch restored the previous driver. A standalone namespace-based CUDA probe is useful for diagnosis but does not satisfy these gates. The builder rejects missing or mismatched evidence. The adjacent `.manifest.json` is a build record, not a signature; the package service must authenticate the artifact digest and the agent verifies it before staging. The OS.Dog transaction separately installs matching NVIDIA userspace, stages the module, binds only validated PCI targets, verifies the driver and restores the previous driver on failure. Secure Boot signing and device-node compatibility are handled by that agent transaction.
+
+For a one-rig diagnostic attempt before that full evidence exists, build a **candidate-only** package. It is never a validation result: it has no tested PCI IDs or live-validation claims, and OS.Dog exposes it only through the separately enabled single-rig trial gate. The builder requires exactly one candidate PCI ID and keeps the candidate distinct from the tested-ID list:
+
+```sh
+python3 tools/package_osdog_kernel.py \
+  --module kernel-open/nvidia.ko \
+  --uvm-module kernel-open/nvidia_uvm.ko \
+  --kernel 6.8.0-146-generic \
+  --upstream-revision <40-character-commit> \
+  --osdog-patch-sha256 <sha256-of-exact-patch-set> \
+  --candidate-only \
+  --candidate-pci-id 10de:24a0:10de:0000 \
+  --output nvdriver-candidate-6.8.0-146-generic.tar.gz
+```
+
+Do not use candidate IDs with `--validation-report` or `--pci-id`. Promote a candidate only by rebuilding it with a report from a successful OS.Dog switch, rollback, CUDA check, and miner check for that exact module.
 
 Key tunable parameters:
 - `v100_hbm_ndiv=82` *(default, runtime-writable `0644`)* — GV100 / CMP 100-210 HBM2 clock divider (`82` = `1107 MHz` V100S spec / +26.2%, `80` = `1080 MHz` / +23%, `78` = `1053 MHz` / +20%, `0` = stock `877.5 MHz`).
